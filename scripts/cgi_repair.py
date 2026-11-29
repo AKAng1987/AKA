@@ -79,6 +79,8 @@ def classify(text: str, prior_attempts: int = 0) -> tuple[str, str]:
         return "wait", "provider_late"        # the nightly FRED copy catches up on its own; health keeps showing it until it does
     if low.startswith("gdp"):
         return "claude", "gdp"
+    if low.startswith("close guard"):
+        return "claude", "close_guard"        # a vendor may have changed what a daily equity bar covers (23/5): read, never auto-fix
     if low.startswith("rate path"):
         return ("claude", "rate_path") if prior_attempts >= 1 else ("wait", "provider_late")
     return "claude", "unknown"
@@ -199,6 +201,8 @@ def main() -> int:
         return 0
 
     st = load_state()
+    # the 23/5 close guard writes ~/.cgi/close_guard.json, which health reads (zero tokens, about 12 Yahoo calls)
+    sh([API_PY, "-I", os.path.join(HERE, "check_close_is_4pm.py"), "--quiet"], 300, cwd=API_DIR)
     h = health()
     faults = h.get("red", []) + h.get("amber", [])
     if not faults:

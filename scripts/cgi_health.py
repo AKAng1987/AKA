@@ -9,6 +9,7 @@ so the skill that wraps it costs almost nothing.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -177,6 +178,17 @@ def main() -> int:
             amber.append(f"rate path {p.get('check')}: {p.get('detail')}")
         if rp.get("error"):
             amber.append(f"rate path check could not run: {rp['error']}")
+
+    # 23/5 guard (check_close_is_4pm.py, run by cgi_repair at each slot): stored equity closes vs the 4 pm ET minute
+    try:
+        cg = json.load(open(os.path.expanduser("~/.cgi/close_guard.json")))
+        lines.append(f"close4pm  {cg.get('detail')} (checked {str(cg.get('checked_at', '?'))[:16]})")
+        if cg.get("problem"):
+            amber.append(f"close guard: {cg.get('detail')}")
+    except FileNotFoundError:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        amber.append(f"close guard file unreadable: {exc}")
 
     extra_sections(f, lines, amber)
 
