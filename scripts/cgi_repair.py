@@ -11,7 +11,8 @@ Each fault from `cgi_health.py --json` goes in one class:
   claude  data work that needs TradingView or reading (the app task cgi-repair picks these up).
   code    needs a code change: prepared and tested by the app task, pushed only on his yes.
 
-Limits: never overwrites stored history (only tools that insert-if-absent or rebuild derived data); never touches Pulse, brokers
+Limits: never overwrites stored history (only tools that insert-if-absent or rebuild derived data), with one exception:
+tv_restate.py corrects a recent TradingView-sourced futures close that TradingView itself has since finalised (strict checks); never touches Pulse, brokers
 or orders; at most MAX_ATTEMPTS tries per fault per day, then it becomes class claude; stops at once when the pause lever exists
 (~/handoffs/runs/PAUSE). Every action goes to events.jsonl. Plain stdlib; no model.
 """
@@ -53,8 +54,12 @@ def classify(text: str, prior_attempts: int = 0) -> tuple[str, str]:
         return "wait", "provider_late"
     if low.startswith("refresh routine") or low.startswith("referee received no"):
         return "claude", "refresh_routine"
+    if low.startswith("referee") and "referee_mismatch" in low and re.search(r"[a-z]+:[a-z0-9]+1!", low):
+        # a TradingView-sourced futures close that TradingView has since finalised differently (a bar stored while still
+        # forming). tv_restate.py checks every condition and refuses anything else; refused twice -> class claude.
+        return "fix", "tv_restate"
     if low.startswith("referee"):
-        return "claude", "referee_mismatch"      # reported and diagnosed, never fixed by overwriting a price
+        return "claude", "referee_mismatch"      # two vendors disagree: reported and diagnosed, never fixed by overwriting
     if low.startswith("pipeline") or low.startswith("tape "):
         return "fix", "derived_chain"
     if low.startswith("stalled"):
@@ -209,7 +214,11 @@ def main() -> int:
         return 0
 
     fixes = [i for i in items if i["class"] == "fix"]
-    for plays in sorted({i["play"] for i in fixes}):
+    for i in [i for i in fixes if i["play"] == "tv_restate"]:
+        rc, out = sh([API_PY, "-I", os.path.join(HERE, "tv_restate.py"), i["text"], "--apply"], 180, cwd=API_DIR)
+        st["faults"].setdefault(i["key"], {"attempts": 0})["attempts"] += 1
+        log("info" if rc == 0 else "warn", "action", f"Auto-repair: {out.strip()[-160:]}", "tv_restate")
+    for plays in sorted({i["play"] for i in fixes} - {"tv_restate"}):
         done = run_play(plays)
         for i in fixes:
             if i["play"] == plays:

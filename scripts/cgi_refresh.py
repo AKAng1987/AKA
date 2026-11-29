@@ -365,6 +365,51 @@ def _trade_date(t: int) -> str:
     return dt.datetime.fromtimestamp(int(t) + 8 * 3600, ZoneInfo("America/New_York")).date().isoformat()
 
 
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> dt.date:
+    """n-th weekday (Mon=0) of a month; n=-1 is the last one."""
+    if n > 0:
+        d = dt.date(year, month, 1)
+        d += dt.timedelta(days=(weekday - d.weekday()) % 7)
+        return d + dt.timedelta(weeks=n - 1)
+    d = dt.date(year + (month == 12), month % 12 + 1, 1) - dt.timedelta(days=1)
+    return d - dt.timedelta(days=(d.weekday() - weekday) % 7)
+
+
+def _observed(d: dt.date) -> dt.date:
+    return d - dt.timedelta(days=1) if d.weekday() == 5 else d + dt.timedelta(days=1) if d.weekday() == 6 else d
+
+
+def _easter(year: int) -> dt.date:
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    m = (32 + 2 * e + 2 * i - h - k) % 7
+    n = (a + 11 * h + 22 * m) // 451
+    month, day = divmod(h + m - 7 * n + 114, 31)
+    return dt.date(year, month, day + 1)
+
+
+def us_holidays(year: int) -> set:
+    """US exchange holidays (NYSE/CME full-day closures or no-settlement days), by rule."""
+    return {
+        _observed(dt.date(year, 1, 1)), _nth_weekday(year, 1, 0, 3), _nth_weekday(year, 2, 0, 3),
+        _easter(year) - dt.timedelta(days=2), _nth_weekday(year, 5, 0, -1), _observed(dt.date(year, 6, 19)),
+        _observed(dt.date(year, 7, 4)), _nth_weekday(year, 9, 0, 1), _nth_weekday(year, 11, 3, 4),
+        _observed(dt.date(year, 12, 25)),
+    }
+
+
+def next_trading_day(d: dt.date) -> dt.date:
+    n = d + dt.timedelta(days=1)
+    while n.weekday() >= 5 or n in us_holidays(n.year):
+        n += dt.timedelta(days=1)
+    return n
+
+
 def futures_rows(bars: list, now_et: dt.datetime) -> list[list]:
     """Finished futures days from TradingView's RAW bars [[t, close], ...] (t exactly as returned).
 
@@ -379,7 +424,14 @@ def futures_rows(bars: list, now_et: dt.datetime) -> list[list]:
             v = float(b[1])
         except (TypeError, ValueError, IndexError):
             continue
-        if dt.date.fromisoformat(d) <= final and dt.date.fromisoformat(d).weekday() < 5:
+        day = dt.date.fromisoformat(d)
+        if day.weekday() >= 5:
+            continue
+        # A US holiday (Thanksgiving, MLK, ...) has no CME settlement: TradingView keeps that bar open and folds the next
+        # day's trading into it. It is final only once the next trading day is final (26 Nov 2026: stored mid-session).
+        if day in us_holidays(day.year) and next_trading_day(day) > final:
+            continue
+        if day <= final:
             out[d] = v
     return sorted([d, v] for d, v in out.items())
 
@@ -440,6 +492,9 @@ def apply_() -> int:
         rows_f = futures_rows(bars, now_et) if isinstance(bars, list) else []
         if rows_f:
             fetched[sym] = rows_f
+            # The same finished bars referee what we already hold (no extra TradingView call): a close stored while its
+            # bar was still forming shows up as a mismatch the next morning and the Mac repair job corrects it.
+            referee.setdefault(sym, rows_f[-5:])
 
     held = {r["symbol"]: r["ours_date"]
             for r in _get("/api/freshness")["manual"]["series"]}
