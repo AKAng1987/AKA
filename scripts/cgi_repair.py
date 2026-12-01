@@ -83,6 +83,10 @@ def classify(text: str, prior_attempts: int = 0) -> tuple[str, str]:
         return "claude", "close_guard"        # a vendor may have changed what a daily equity bar covers (23/5): read, never auto-fix
     if low.startswith("rate path"):
         return ("claude", "rate_path") if prior_attempts >= 1 else ("wait", "provider_late")
+    if low.startswith("data load"):
+        return ("claude", "data_load") if prior_attempts >= 1 else ("wait", "data_load")   # usually a passing database error
+    if low.startswith("event log"):
+        return "wait", "local_log"            # a local file problem: health keeps showing it; no Claude run for it
     return "claude", "unknown"
 
 
@@ -177,8 +181,9 @@ def log(level: str, kind: str, text: str, key: str) -> None:
     try:
         import events as EV
         EV.log_event("cgi_repair", kind, level, text, key=f"cgi_repair-{kind}:{key}:{dt.datetime.now().strftime('%Y-%m-%d-%H')}")
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        import event_fallback
+        event_fallback.note("cgi_repair", kind, exc)
 
 
 def notify(msg: str) -> None:

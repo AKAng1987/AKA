@@ -21,6 +21,10 @@ import fcntl
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import event_fallback  # noqa: E402
 
 DEFAULT_PATH = os.path.expanduser("~/market-dashboard/out/events.jsonl")
 DEDUPE_LINES = 2000
@@ -75,7 +79,8 @@ def log_event(source: str, kind: str, level: str, text: str, symbol: str | None 
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
         return True
-    except Exception:  # noqa: BLE001 -- logging must never break a job
+    except Exception as exc:  # noqa: BLE001 -- logging must never break a job
+        event_fallback.note(source, kind, exc, events_file=file)
         return False
 
 
@@ -136,5 +141,6 @@ def rotate(keep_days: int = KEEP_DAYS, file: str | None = None, now: dt.datetime
             g.writelines(keep)
         os.replace(tmp, p)
         return sum(len(v) for v in old.values())
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        event_fallback.note("events", "rotate", exc, events_file=file)
         return 0

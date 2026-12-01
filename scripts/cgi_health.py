@@ -60,7 +60,7 @@ def extra_sections(f: dict, lines: list, amber: list) -> None:
     """Sections of /api/freshness that health used to skip (added 2026-11-25, handoff 18): a problem the gate counts must show here.
     On 2026-11-24 a BITO split alert in price_jumps made safe_to_act_on false while health said GREEN."""
     labels = (("price_jumps", "price jump"), ("peer_lag", "peer lag"), ("erp", "erp"), ("earnings_calendar", "earnings calendar"),
-              ("filings", "filings"), ("automated", "fred"), ("manual", "manual"))
+              ("filings", "filings"), ("automated", "fred"), ("manual", "manual"), ("loads", "data load"))
     for key, label in labels:
         sec = f.get(key)
         if not isinstance(sec, dict):
@@ -86,6 +86,20 @@ def extra_sections(f: dict, lines: list, amber: list) -> None:
         amber.extend(items)
         if sec.get("error"):
             amber.append(f"{label} check could not run: {sec['error']}")
+
+
+def fallback_check(lines: list, amber: list, events_file: str | None = None) -> None:
+    """Event-log writes that failed in the last 48 hours (event_fallback.py). No file, or only old lines: says nothing."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import event_fallback
+        n = event_fallback.recent(48, events_file=events_file)
+    except Exception as exc:  # noqa: BLE001
+        amber.append(f"event log fallback unreadable: {exc}")
+        return
+    if n:
+        lines.append(f"events    {n} failed writes in 48h")
+        amber.append(f"event log write failed {n} times in 48h; see out/events_fallback.log")
 
 
 def main() -> int:
@@ -213,6 +227,8 @@ def main() -> int:
         nz = [k for k, v in f.items() if isinstance(v, dict) and (v.get("n_problems") or v.get("n_never_loaded"))]
         amber.append(f"freshness reports {f['n_problems']} problems that health does not explain: {', '.join(nz) or 'unknown section'}")
 
+    fallback_check(lines, amber)
+
     verdict = "RED" if red else "AMBER" if amber else "GREEN"
     if as_json:
         print(json.dumps({"verdict": verdict, "red": red, "amber": amber, "as_of": f.get("as_of")}))
@@ -226,8 +242,9 @@ def main() -> int:
         for tag, level, items in (("red", "alert", red), ("amber", "warn", amber)):
             for i in items:
                 EV.log_event("cgi_health", tag, level, i, key=f"cgi_health-{tag}:{i[:80]}:{day}")
-    except Exception:  # noqa: BLE001 -- the event log is optional
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the event log is optional
+        import event_fallback
+        event_fallback.note("cgi_health", "verdict", exc)
     print(f"{verdict}  CGI health, as of {f.get('as_of')}")
     for l in lines:
         print("  " + l)

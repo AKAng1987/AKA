@@ -46,6 +46,7 @@ SLOTS = {
 }
 LOOKBACK_DAYS = {"daily": 3, "weekly": 8}
 FINISHED = {"last-prompt", "cost-state"}
+SKIPPED: set = set()   # session files that could not be read in this run: counted, so a blind spot is visible
 
 
 def sessions() -> dict[str, list[dict]]:
@@ -54,6 +55,7 @@ def sessions() -> dict[str, list[dict]]:
         try:
             d = json.load(open(f))
         except Exception:
+            SKIPPED.add(f)
             continue
         tid = d.get("scheduledTaskId")
         if tid:
@@ -75,6 +77,7 @@ def finished(d: dict) -> bool:
             if json.loads(line).get("type") in FINISHED:
                 return True
         except Exception:
+            SKIPPED.add(hits[0])
             continue
     return False
 
@@ -164,16 +167,19 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--notify", action="store_true"); ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    SKIPPED.clear()
     now = dt.datetime.now()
     problems = check(now) + pull_age(now) + mirror_age(now)
     log_problems(problems, now)
     hard = [p for p in problems if p["kind"] in ALERT_KINDS]
     if a.json:
-        print(json.dumps({"as_of": now.isoformat(timespec="minutes"), "problems": problems}, indent=1)); return 1 if hard else 0
+        print(json.dumps({"as_of": now.isoformat(timespec="minutes"), "problems": problems, "skipped_files": len(SKIPPED)}, indent=1)); return 1 if hard else 0
     print(f"{'RED' if hard else 'GREEN'}  scheduled tasks, as of {now:%Y-%m-%d %H:%M}")
     for p in problems:
         extra = {k: v for k, v in p.items() if k not in ("task", "kind")}
         print(f"  {'!' if p['kind'] in ALERT_KINDS else '~'} {p['task']}: {p['kind']} {extra}")
+    if SKIPPED:
+        print(f"  ~ skipped {len(SKIPPED)} unreadable session files")
     if any(p["kind"] == "STALLED" for p in problems):
         print("  note: a STALLED run blocks that task's later slots. Open it in the app and answer its prompt, or stop it.")
     if a.notify and hard:

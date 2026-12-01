@@ -434,13 +434,15 @@ def regime_event(code: str | None, state_path: str, today: dt.date) -> dict | No
     return None
 
 
-def current_regime() -> str | None:
+def current_regime(errors: list | None = None) -> str | None:
     try:
         b = fetch_json("/api/brief?cadence=daily")
         h = next((x.get("headline") for x in b.get("sections", []) if x.get("name") == "regime"), "") or ""
         m = re.match(r"\s*(C\d\s*G\d)", h)
         return m.group(1).replace(" ", "") if m else None
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if errors is not None:
+            errors.append(f"regime check skipped (/api/brief: {str(exc)[:120]}); a regime change today would not alert")
         return None
 
 
@@ -484,7 +486,7 @@ def main() -> int:
         mem.extend(release_trigger.run(today, live, fresh, ph))
     except Exception as exc:  # noqa: BLE001
         errors.append(f"release trigger not run: {exc}")
-    rg = regime_event(current_regime(), os.path.join(os.path.dirname(EV.path()), "events_state.json"), today)
+    rg = regime_event(current_regime(errors), os.path.join(os.path.dirname(EV.path()), "events_state.json"), today)
     if rg:
         mem.append(rg)
     n_new_alerts, first_alert = 0, None

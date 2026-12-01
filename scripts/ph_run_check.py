@@ -121,8 +121,9 @@ def main() -> int:
             EV.log_event("ph_daily", "build", "info", f"PH {r['mode']} build done" + (f", prices to {r['prices_asof']}" if r.get("prices_asof") else ""), key=f"ph_daily-ok:{r['mode']}:{slot}")
         else:
             EV.log_event("ph_daily", "build", "alert", f"PH {r['mode']} build problem: " + " ; ".join(r["messages"]), key=f"ph_daily-bad:{r['mode']}:{slot}")
-    except Exception:  # noqa: BLE001 -- the event log is optional
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the event log is optional
+        import event_fallback
+        event_fallback.note("ph_daily", "build", exc)
     if not r["ok"] and a.notify:
         subprocess.run(["osascript", "-e", f'display notification "{r["messages"][0][:110]}" with title "CGI Philippines run"'.replace("'", "")], check=False)
     return 0 if r["ok"] else 1
