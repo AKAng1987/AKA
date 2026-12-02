@@ -71,6 +71,8 @@ def classify(text: str, prior_attempts: int = 0) -> tuple[str, str]:
         return "fix", "capex_build"
     if low.startswith("ph "):
         return "fix", "ph_daily"
+    if low.startswith("country calendar"):
+        return "claude", "country_calendar"   # needs TradingView through the routine: the weekly calendar post is missing or unreadable
     if low.startswith("release calendar"):
         return "code", "calendar_dates"
     if low.startswith("price jump"):

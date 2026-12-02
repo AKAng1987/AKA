@@ -17,6 +17,7 @@ def check(name, got, want):
 
 
 c = lambda t, n=0: R.classify(t, n)  # noqa: E731
+check("country calendar problem goes to Claude (TradingView through the routine)", c("country calendar country_calendar: last posted 2026-11-01 (31 days ago)"), ("claude", "country_calendar"))
 check("COT late is wait", c("COT stalled: newest CFTC report is as of 2026-11-03")[0], "wait")
 check("site unreachable wakes the API", c("site unreachable: timed out"), ("fix", "wake"))
 check("brief timeout wakes the API", c("could not read brief: The read operation timed out"), ("fix", "wake"))

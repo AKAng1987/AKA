@@ -168,6 +168,14 @@ def main() -> int:
         if rc.get("error"):
             amber.append(f"release calendar check could not run: {rc['error']}")
 
+    cc = f.get("country_calendar")
+    if cc:
+        lines.append(f"ctry cal  posted {str(cc.get('posted'))[:10]} ({cc.get('age_days')} days ago), {cc.get('n_rows')} rows, {cc.get('n_problems', 0)} problems")
+        for p in cc.get("problems", []):
+            amber.append(f"country calendar {p.get('check')}: {p.get('detail')}")
+        if cc.get("error"):
+            amber.append(f"country calendar check could not run: {cc['error']}")
+
     gd = f.get("gdp")
     if gd:
         lines.append(f"gdp       latest release {gd.get('latest_release')}, newest stored {gd.get('newest_stored')}, {gd.get('n_problems', 0)} problems")
