@@ -23,6 +23,7 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.expanduser("~/cgi-vercel/api"))
 import ph_edge as E  # noqa: E402
+import ph_live as LV  # noqa: E402
 
 HISTORY_DAYS = 560           # EMA200 and a year-to-date base need about 14 months of sessions
 LIQ_KEEP = 1_000_000         # rows kept in the snapshot (the page shows >= 5M; the floor lets a name enter the list)
@@ -94,15 +95,19 @@ def metrics(bars: list[dict], today: dt.date, max_stale: int = 10) -> dict | Non
     last = bars[-1]
     if (today - dt.date.fromisoformat(last["date"])).days > max_stale:
         return None
+    final = [b for b in bars if not b.get("live")]          # a live (provisional) bar has no value traded: vt and v30 come from final bars only
+    if not final:
+        return None
     dates = [b["date"] for b in bars]
     closes = [b["close"] for b in bars]
     c = closes[-1]
     e50, e200 = ema(closes, 50), ema(closes, 200)
-    v30 = sum(b["value"] for b in bars[-30:]) / min(30, len(bars))
+    v30 = sum(b["value"] for b in final[-30:]) / min(30, len(final))
     last63 = bars[-63:]
-    return {"c": c, **calendar_returns(dates, closes), "vt": last["value"], "v30": round(v30, 0),
+    return {"c": c, **calendar_returns(dates, closes), "vt": final[-1]["value"], "v30": round(v30, 0),
             "e50": round(e50, 4) if e50 else None, "e200": round(e200, 4) if e200 else None,
-            "h3": max(b["high"] for b in last63), "l3": min(b["low"] for b in last63), "last_date": last["date"], "n_bars": len(bars)}
+            "h3": max(b["high"] for b in last63), "l3": min(b["low"] for b in last63), "last_date": last["date"], "n_bars": len(bars),
+            **({"live": 1, "final_date": final[-1]["date"]} if last.get("live") else {})}
 
 
 BREADTH_LABELS = {"PHFD": "PSE above 5d", "PHTW": "PSE above 20d", "PHFI": "PSE above 50d", "PHTH": "PSE above 200d"}
@@ -235,7 +240,7 @@ def psei_index(prev: dict | None, seed: dict | None, asof: str | None = None, no
     return {"c": hist[dates[-1]], **calendar_returns(dates, list(hist.values())), "date": dates[-1], "n_history": len(dates)}, hist
 
 
-def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = None, psei_members: list[str] | None = None, log=print) -> tuple[dict, dict, dict | None]:
+def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = None, psei_members: list[str] | None = None, log=print, live: bool = False) -> tuple[dict, dict, dict | None]:
     """directory: the EDGE snapshot's {symbol: {cmpy_id, security_id, name, sector, subsector}}."""
     now_manila = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
     today = now_manila.date()
@@ -246,19 +251,49 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
         todo = sorted({s for s, r in prev_rows.items() if (r.get("v30") or 0) >= LIQ_KEEP * 0.5 and s in directory} | {p for p in EXTRA_NAMES if p in directory})
     log(f"{len(todo)} companies to read ({'full' if full or not prev_rows else 'daily set'})")
     rows, failed, suspended = [], [], 0
+    live_scan, live_date, live_n = {}, None, 0
+    if live:
+        live_date = LV.live_session(now_manila)
+        if live_date:
+            try:
+                live_scan = LV.fetch_scan()
+            except Exception as e:  # noqa: BLE001
+                log(f"live prices unavailable, EDGE bars only: {e}")
+        else:
+            log("live prices: only after the close (15:10 Manila on a weekday): EDGE bars only")
     bars_out: dict[str, list] = {}
     full_bars: dict[str, list] = {}
     start = today - dt.timedelta(days=HISTORY_DAYS)
+    raw: dict[str, list[dict]] = {}
     for i, sym in enumerate(todo):
         d = directory[sym]
         if not d.get("security_id"):
             continue
         try:
-            bars = drop_open_session(E.fetch_chart(d["cmpy_id"], d["security_id"], start, today), now_manila)
-            m = metrics(bars, today, 400 if sym in EXTRA_NAMES else 10)       # a pinned name that trades once a fortnight still shows
+            raw[sym] = drop_open_session(E.fetch_chart(d["cmpy_id"], d["security_id"], start, today), now_manila)
         except Exception as e:  # noqa: BLE001
             failed.append({"s": sym, "why": str(e)[:80]})
-            continue
+        if i % 25 == 24:
+            log(f"  {i + 1}/{len(raw) + len(failed)} read")
+    # Live bars (--live): the scan's same-day OHLC is appended to a name whose EDGE bars stop before today. Skipped as a whole when the scan
+    # covers too few of the names or repeats the previous session (a holiday), so a stale scan never becomes a close.
+    live_info = None
+    if live_scan:
+        edge_last = {s: b[-1] for s, b in raw.items() if b}
+        cover = sum(1 for s in raw if s in live_scan) / max(len(raw), 1)
+        if cover < LV.MIN_COVERAGE:
+            log(f"live prices skipped: scan covers {cover:.0%} of the names read")
+        elif not LV.is_new_session(live_scan, {s: z for s, z in edge_last.items() if z["date"] < live_date}):
+            log("live prices skipped: the scan repeats the last EDGE session (holiday or not rolled over)")
+        else:
+            for s, b in raw.items():
+                if b and b[-1]["date"] < live_date and s in live_scan:
+                    b.append(LV.live_bar(live_date, live_scan[s]))
+                    live_n += 1
+            live_info = {"date": live_date, "n": live_n, "scan": len(live_scan)}
+    for sym, bars in raw.items():
+        d = directory[sym]
+        m = metrics(bars, today, 400 if sym in EXTRA_NAMES else 10)       # a pinned name that trades once a fortnight still shows
         if m is None:
             suspended += 1
             continue
@@ -266,9 +301,20 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
             rows.append({"s": sym, **m, "ind": d.get("subsector"), "sec": d.get("sector"), "psei": 1 if sym in (psei_members or PSEI_MEMBERS) else 0,
                          "extra": 1 if sym in EXTRA_NAMES else 0})
             full_bars[sym] = bars
-            bars_out[sym] = [[b["date"], b["open"], b["high"], b["low"], b["close"], round(b["value"])] for b in bars[-BARS_KEEP:]]
-        if i % 25 == 24:
-            log(f"  {i + 1}/{len(todo)}")
+            bars_out[sym] = [[b["date"], b["open"], b["high"], b["low"], b["close"], round(b["value"])] + (["L"] if b.get("live") else []) for b in bars[-BARS_KEEP:]]
+    # Reconcile: names the last snapshot stored as live whose real EDGE bar has now arrived (the gate: how far the live close was from the final)
+    recon = None
+    diffs, rdate = [], None
+    for sym, o in prev_rows.items():
+        if o.get("live") and sym in raw:
+            real = next((z for z in raw[sym] if z["date"] == o["last_date"] and not z.get("live")), None)
+            if real:
+                diffs.append((sym, o["c"], real["close"]))
+                rdate = o["last_date"]
+    if diffs:
+        bad = sorted(((s_, a_, b_) for s_, a_, b_ in diffs if abs(a_ - b_) > 1e-9), key=lambda t: -abs(t[1] / t[2] - 1))
+        recon = {"date": rdate, "n": len(diffs), "n_differ": len(bad), "worst": bad[:5]}
+        log(f"live vs final close for {rdate}: {len(diffs)} names compared, {len(bad)} differ" + (f", worst {bad[0]}" if bad else ""))
     # float and shares outstanding from the Stock Data page, liquid names only, refreshed weekly
     nstock = 0
     for r in rows:
@@ -287,13 +333,18 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
         r["mc"] = round(r["c"] * r["outstanding"], 0) if r.get("outstanding") else None
         r.setdefault("fl", None)
     asof = max((r["last_date"] for r in rows), default=None)
+    final_asof = max((r.get("final_date") or r["last_date"] for r in rows), default=None)
     index, index_history = psei_index(prev, seed, asof)
-    snap = {"built_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "asof": asof, "psei_index": index, "psei_history": index_history,
+    snap = {"built_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "asof": asof, "final_asof": final_asof,
+            "price_source": "tradingview-live" if live_info else "edge", "psei_index": index, "psei_history": index_history,
             "rows": sorted(rows, key=lambda r: -(r["v30"] or 0)),
             "last_run": {"mode": "full" if full or not prev_rows else "daily", "tried": len(todo), "kept": len(rows), "suspended": suspended,
-                         "stock_pages": nstock, "failed": failed[:20], "n_failed": len(failed)}}
+                         "stock_pages": nstock, "live": live_info, "reconcile": recon, "failed": failed[:20], "n_failed": len(failed)}}
     universe = [r["s"] for r in rows if r["v30"] >= LIQ_PAGE]
     breadth = breadth_blob(full_bars, universe, snap["built_at"]) if len(universe) >= 40 else None
+    if breadth:
+        breadth["final_as_of"] = final_asof
+        breadth["live"] = asof != final_asof     # the last point uses live closes and is replaced when EDGE publishes the day
     return snap, {"built_at": snap["built_at"], "asof": asof, "bars": bars_out}, breadth
 
 
@@ -313,6 +364,7 @@ def main() -> int:
     ap.add_argument("--prev", help="start from this local snapshot (prices) instead of the stored one")
     ap.add_argument("--edge", help="read the company directory from this local EDGE snapshot instead of the stored one")
     ap.add_argument("--psei-seed", help="a data_manual/psei_history_seed_*.json file (first run only)")
+    ap.add_argument("--live", action="store_true", help="after 15:10 Manila add today's close from TradingView's scanner as a provisional (live) bar")
     ap.add_argument("--notify", action="store_true")
     a = ap.parse_args()
     a_notify = a.notify
@@ -334,7 +386,7 @@ def main() -> int:
             members = (ph_data.read_blob("index") or {}).get("psei_members") if a.upload else None      # from the PSE circular watcher
         except Exception:  # noqa: BLE001
             members = None
-        snap, bars_blob, breadth = build(prev, directory, a.full, json.load(open(a.psei_seed)) if a.psei_seed else None, members)
+        snap, bars_blob, breadth = build(prev, directory, a.full, json.load(open(a.psei_seed)) if a.psei_seed else None, members, live=a.live)
     except Exception as e:  # noqa: BLE001
         return _fail(f"PH prices build failed: {e}")
     lr = snap["last_run"]

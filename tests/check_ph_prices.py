@@ -105,5 +105,58 @@ check("PSEi from EDGE home: the 4 Nov close, tested against the 3 Nov close, is 
 check("PSEi from EDGE home: the same page tested as Tue 3 Nov's close (the 10:00 Wed case) does not fit that move, so it is refused", P.psei_from_edge(hist4, "2026-11-03"), None)
 P.E.get = lambda path, retries=2: home
 check("PSEi from EDGE home: no previous close, no answer", P.psei_from_edge({}, "2026-10-30"), None)
+
+# ── live (same-day) bars from the scanner: --live
+import ph_live as LV  # noqa: E402
+def _bars(n, last_close, end="2026-12-01"):
+    e = dt.date.fromisoformat(end)
+    ds = []
+    d = e
+    while len(ds) < n:
+        if d.weekday() < 5:
+            ds.append(d.isoformat())
+        d -= dt.timedelta(days=1)
+    ds.reverse()
+    return [{"date": x, "open": 10.0, "high": 11.0, "low": 9.0, "close": last_close if x == end else 10.0, "value": 6e6} for x in ds]
+dirs = {f"S{i:02d}": {"cmpy_id": str(i), "security_id": str(i), "name": "n", "sector": "Fin", "subsector": "Banks"} for i in range(50)}
+chart = {k: _bars(260, 10.0) for k in dirs}
+P.E.fetch_chart = lambda cid, sid, a, b: [dict(z) for z in chart["S%02d" % int(cid)]]
+P.E.get = lambda path, retries=2: "<html></html>"
+P.psei_index = lambda prev, seed, asof=None, now=None: ({}, {})
+scan = {k: {"open": 10.0, "high": 12.0, "low": 9.5, "close": 11.0, "volume": 1e5} for k in dirs}
+LV.fetch_scan = lambda retries=2: scan
+class FakeDT(dt.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 2, 15, 15, tzinfo=tz)
+real_dt = P.dt.datetime
+P.dt.datetime = FakeDT
+try:
+    snap, bars, br = P.build(None, dirs, True, live=True, log=lambda *_: None)
+    r0 = snap["rows"][0]
+    check("live: row carries the scan close, live flag and both dates", (r0["c"], r0["live"], r0["last_date"], r0["final_date"]), (11.0, 1, "2026-12-02", "2026-12-01"))
+    check("live: snapshot says asof live, final_asof EDGE, source", (snap["asof"], snap["final_asof"], snap["price_source"]), ("2026-12-02", "2026-12-01", "tradingview-live"))
+    check("live: value traded is not faked (vt, v30 from final bars)", (r0["vt"], r0["v30"]), (6e6, 6e6))
+    check("live: day return uses the live close", r0["d"], 10.0)
+    check("live: stored bar is flagged L with value 0", bars["bars"]["S00"][-1], ["2026-12-02", 10.0, 12.0, 9.5, 11.0, 0, "L"])
+    check("live: breadth marked live", (br["live"], br["final_as_of"], br["as_of"]), (True, "2026-12-01", "2026-12-02"))
+    # next day EDGE publishes 2 Dec: the real bar (close 10.5) replaces the live one and the reconcile is logged
+    chart = {k: _bars(260, 10.0) + [{"date": "2026-12-02", "open": 10.0, "high": 12.0, "low": 9.5, "close": 10.5, "value": 8e6}] for k in dirs}
+    snap2, bars2, br2 = P.build(snap, dirs, True, live=True, log=lambda *_: None)
+    r2 = snap2["rows"][0]
+    check("final replaces live: close, no live flag, real value", (r2["c"], r2.get("live"), r2["vt"], snap2["price_source"]), (10.5, None, 8e6, "edge"))
+    check("reconcile counts the names whose live close differed", (snap2["last_run"]["reconcile"]["n"], snap2["last_run"]["reconcile"]["n_differ"]), (50, 50))
+    # holiday: scan repeats the last EDGE session -> no live bar
+    chart = {k: _bars(260, 10.0) for k in dirs}
+    scan = {k: {"open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0, "volume": 1e5} for k in dirs}
+    snap3, _, _ = P.build(None, dirs, True, live=True, log=lambda *_: None)
+    check("holiday: stale scan not used", (snap3["asof"], snap3["price_source"]), ("2026-12-01", "edge"))
+    # live off (default): scan ignored
+    scan = {k: {"open": 10.0, "high": 12.0, "low": 9.5, "close": 11.0, "volume": 1e5} for k in dirs}
+    snap4, _, _ = P.build(None, dirs, True, log=lambda *_: None)
+    check("default (no --live): EDGE only", (snap4["asof"], snap4["price_source"]), ("2026-12-01", "edge"))
+finally:
+    P.dt.datetime = real_dt
+check("live_session: 15:10 weekday yes, 15:09 no, Saturday no", [LV.live_session(dt.datetime(2026, 12, 2, 15, 10)), LV.live_session(dt.datetime(2026, 12, 2, 15, 9)), LV.live_session(dt.datetime(2026, 12, 5, 16, 0))], ["2026-12-02", None, None])
 print("FAILS:", fails)
 sys.exit(1 if fails else 0)

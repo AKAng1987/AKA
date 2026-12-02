@@ -19,5 +19,5 @@ $PY -u $S/ph_edge_build.py --days 4 --upload --notify || echo "edge build failed
 $PY -u $S/ph_index_watch.py --upload --notify || echo "index watch failed"
 FULL=""
 [ "$DOW" = "6" ] && FULL="--full"
-$PY -u $S/ph_prices_build.py $FULL --upload --notify || echo "prices build failed"
+$PY -u $S/ph_prices_build.py $FULL --live --upload --notify || echo "prices build failed"
 $PY -u $S/ph_run_check.py --mode daily --since "$START" --notify || echo "run check found a problem (see above)"
