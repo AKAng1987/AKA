@@ -243,7 +243,8 @@ def psei_index(prev: dict | None, seed: dict | None, asof: str | None = None, no
     return {"c": hist[dates[-1]], **calendar_returns(dates, list(hist.values())), "date": dates[-1], "n_history": len(dates)}, hist
 
 
-def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = None, psei_members: list[str] | None = None, log=print, live: bool = False) -> tuple[dict, dict, dict | None]:
+def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = None, psei_members: list[str] | None = None, log=print, live: bool = False,
+          prev_bars: dict | None = None, live_seed: tuple[str, dict] | None = None) -> tuple[dict, dict, dict | None]:
     """directory: the EDGE snapshot's {symbol: {cmpy_id, security_id, name, sector, subsector}}."""
     now_manila = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
     today = now_manila.date()
@@ -258,7 +259,10 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
     log(f"{len(todo)} companies to read ({'full' if full or not prev_rows else 'daily set'})")
     rows, failed, suspended = [], [], 0
     live_scan, live_date, live_n = {}, None, 0
-    if live:
+    if live_seed:
+        live_date, live_scan = live_seed                        # recovery: replay a saved scan for a past session (--live-scan-file)
+        log(f"live prices replayed from a saved scan for {live_date} ({len(live_scan)} names)")
+    elif live:
         live_date = LV.live_session(now_manila)
         if live_date:
             try:
@@ -292,6 +296,17 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
             except Exception as e:  # noqa: BLE001
                 failed.append({"s": sym, "why": str(e)[:80]})
         log(f"retried {len(again)} failed reads: {len(again) - len(failed)} recovered")
+    # Carry forward: a live bar stored by an earlier run stays until EDGE publishes its own bar for that day. A rebuild before the next
+    # 15:10 has no scan to add (the scanner then shows the new session in progress), and EDGE publishes the day's bars name by name.
+    carried = 0
+    for sym, b in raw.items():
+        pb = (prev_bars or {}).get(sym) or []
+        if b and pb and len(pb[-1]) > 6 and pb[-1][6] == "L" and pb[-1][0] > b[-1]["date"]:
+            d_, o_, h_, l_, c_ = pb[-1][:5]
+            b.append({"date": d_, "open": o_, "high": h_, "low": l_, "close": c_, "value": 0.0, "live": True})
+            carried += 1
+    if carried:
+        log(f"carried forward {carried} live bars from the last run (EDGE has not published those days yet)")
     # Live bars (--live): the scan's same-day OHLC is appended to a name whose EDGE bars stop before today. Skipped as a whole when the scan
     # covers too few of the names or repeats the previous session (a holiday), so a stale scan never becomes a close.
     live_info = None
@@ -381,6 +396,8 @@ def main() -> int:
     ap.add_argument("--prev", help="start from this local snapshot (prices) instead of the stored one")
     ap.add_argument("--edge", help="read the company directory from this local EDGE snapshot instead of the stored one")
     ap.add_argument("--psei-seed", help="a data_manual/psei_history_seed_*.json file (first run only)")
+    ap.add_argument("--live-scan-file", help="recovery: use this saved TradingView scan (the scanner's JSON) as the live bars")
+    ap.add_argument("--live-date", help="with --live-scan-file: the session the saved scan closes, YYYY-MM-DD")
     ap.add_argument("--live", action="store_true", help="after 15:10 Manila add today's close from TradingView's scanner as a provisional (live) bar")
     ap.add_argument("--notify", action="store_true")
     a = ap.parse_args()
@@ -403,7 +420,15 @@ def main() -> int:
             members = (ph_data.read_blob("index") or {}).get("psei_members") if a.upload else None      # from the PSE circular watcher
         except Exception:  # noqa: BLE001
             members = None
-        snap, bars_blob, breadth = build(prev, directory, a.full, json.load(open(a.psei_seed)) if a.psei_seed else None, members, live=a.live)
+        prev_bars = (ph_data.read_blob("bars") or {}).get("bars") if a.upload else None
+        seed = None
+        if a.live_scan_file:
+            if not a.live_date:
+                return _fail("--live-scan-file needs --live-date")
+            seed = (a.live_date, {r["d"][0]: {"open": float(r["d"][1]), "high": float(r["d"][2]), "low": float(r["d"][3]), "close": float(r["d"][4]), "volume": float(r["d"][5])}
+                                  for r in json.load(open(a.live_scan_file))["data"] if None not in r["d"][1:6] and r["d"][4] > 0 and r["d"][5] > 0})
+        snap, bars_blob, breadth = build(prev, directory, a.full, json.load(open(a.psei_seed)) if a.psei_seed else None, members, live=a.live,
+                                         prev_bars=prev_bars, live_seed=seed)
     except Exception as e:  # noqa: BLE001
         return _fail(f"PH prices build failed: {e}")
     lr = snap["last_run"]
