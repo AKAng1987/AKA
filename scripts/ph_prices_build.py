@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.expanduser("~/cgi-vercel/api"))
@@ -233,7 +234,9 @@ def psei_index(prev: dict | None, seed: dict | None, asof: str | None = None, no
                 hist[d.date().isoformat()] = round(float(v), 2)
         except Exception as e:  # noqa: BLE001
             print("PSEi from Yahoo not available:", str(e)[:80])
-    hist = dict(sorted(hist.items())[-420:])
+    # never keep a value dated after the last finished session: before the close Yahoo (and the home page) show today's session in progress
+    done = home_session(now)
+    hist = dict(sorted((d, v) for d, v in hist.items() if d <= done)[-420:])
     if not hist:
         return {}, hist
     dates = list(hist)
@@ -248,7 +251,10 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
     if full or not prev_rows:
         todo = sorted(directory)
     else:
-        todo = sorted({s for s, r in prev_rows.items() if (r.get("v30") or 0) >= LIQ_KEEP * 0.5 and s in directory} | {p for p in EXTRA_NAMES if p in directory})
+        # plus the names the last run failed to read: a timeout must not drop a name until the Saturday full read
+        prev_failed = {f["s"] for f in ((prev or {}).get("last_run") or {}).get("failed") or []}
+        todo = sorted({s for s, r in prev_rows.items() if (r.get("v30") or 0) >= LIQ_KEEP * 0.5 and s in directory} | {p for p in EXTRA_NAMES if p in directory}
+                      | {s for s in prev_failed if s in directory})
     log(f"{len(todo)} companies to read ({'full' if full or not prev_rows else 'daily set'})")
     rows, failed, suspended = [], [], 0
     live_scan, live_date, live_n = {}, None, 0
@@ -275,6 +281,17 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
             failed.append({"s": sym, "why": str(e)[:80]})
         if i % 25 == 24:
             log(f"  {i + 1}/{len(raw) + len(failed)} read")
+    # one retry for names that timed out or lost the connection (EDGE is often slow in the evening)
+    if failed:
+        time.sleep(10)
+        again, failed = [f["s"] for f in failed], []
+        for sym in again:
+            d = directory[sym]
+            try:
+                raw[sym] = drop_open_session(E.fetch_chart(d["cmpy_id"], d["security_id"], start, today), now_manila)
+            except Exception as e:  # noqa: BLE001
+                failed.append({"s": sym, "why": str(e)[:80]})
+        log(f"retried {len(again)} failed reads: {len(again) - len(failed)} recovered")
     # Live bars (--live): the scan's same-day OHLC is appended to a name whose EDGE bars stop before today. Skipped as a whole when the scan
     # covers too few of the names or repeats the previous session (a holiday), so a stale scan never becomes a close.
     live_info = None
