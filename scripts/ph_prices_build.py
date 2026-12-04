@@ -32,7 +32,7 @@ LIQ_PAGE = 5_000_000
 BARS_KEEP = 300              # sessions of daily bars kept for the page's chart dock (EMA200 needs the warm-up)
 # Names Arvin asked for by name: always in the snapshot and in the page's lists (leaderboard, segments, scanner), whatever they trade
 # (COL Financial, CTS Global Equity). The row carries extra=1; the page tags them "below the liquid line" in the scanner.
-EXTRA_NAMES = ("COL", "CTS")
+EXTRA_NAMES = ("COL", "CTS", "DNL")
 TRADING_CLOSE_MANILA = dt.time(15, 5)      # the PSE closes at 15:00 (closing auction 14:57-15:00): a run before this must not store today's bar
 STOCK_PAGE_DAYS = 7
 a_notify = False
@@ -371,7 +371,10 @@ def build(prev: dict | None, directory: dict, full: bool, seed: dict | None = No
             "price_source": "tradingview-live" if live_info else "edge", "psei_index": index, "psei_history": index_history,
             "rows": sorted(rows, key=lambda r: -(r["v30"] or 0)),
             "last_run": {"mode": "full" if full or not prev_rows else "daily", "tried": len(todo), "kept": len(rows), "suspended": suspended,
-                         "stock_pages": nstock, "live": live_info, "reconcile": recon, "failed": failed[:20], "n_failed": len(failed)}}
+                         "stock_pages": nstock, "live": live_info, "reconcile": recon,
+                    # the last comparison that happened, kept across runs: a late run (the Mac was asleep) or a second run can consume the
+                    # live rows before the logged one, and the comparison must not vanish with it
+                    "reconcile_last": recon or ((prev or {}).get("last_run") or {}).get("reconcile_last"), "failed": failed[:20], "n_failed": len(failed)}}
     universe = [r["s"] for r in rows if r["v30"] >= LIQ_PAGE]
     breadth = breadth_blob(full_bars, universe, snap["built_at"]) if len(universe) >= 40 else None
     if breadth:

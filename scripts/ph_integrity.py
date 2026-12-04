@@ -76,6 +76,8 @@ if days:
 # 5 liquid list size
 lr = s.get("last_run") or {}
 say("WARN" if lr.get("n_failed") else "OK", f"last run: mode {lr.get('mode')}, tried {lr.get('tried')}, kept {lr.get('kept')}, failed {[f['s'] for f in lr.get('failed') or []]}")
+rc = lr.get("reconcile") or lr.get("reconcile_last")
+print(f"live vs final close: {rc['n']} names compared for {rc['date']}, {rc['n_differ']} differ, worst {rc['worst'][:2]}" if rc else "live vs final close: no comparison recorded yet (it is recorded the day EDGE replaces a live bar)")
 liquid = [r for r in rows.values() if (r.get("v30") or 0) >= 5e6]
 print(f"liquid names (v30 >= PHP 5M): {len(liquid)}")
 
