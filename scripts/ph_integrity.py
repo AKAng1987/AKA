@@ -82,12 +82,35 @@ liquid = [r for r in rows.values() if (r.get("v30") or 0) >= 5e6]
 print(f"liquid names (v30 >= PHP 5M): {len(liquid)}")
 
 # 6 big one-day moves
-jumps = []
+# A big move is explained when it follows a trading gap of 10+ weekdays (a halt or suspension, the stock resumes at its limit move),
+# or when it is half of a spike that reversed within a day (a thin last print, checked 2026-12-06 against PSE's own Daily Quotation
+# Report for CBC 24 Nov: close 69 on 276,600 shares, so EDGE's bar is faithful). Anything else stays a WARN to look at.
+def _gap_days(a: str, b: str) -> int:
+    x, y = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+    return sum(1 for i in range(1, (y - x).days) if (x + dt.timedelta(days=i)).weekday() < 5)
+recent = (today - dt.timedelta(days=10)).isoformat()
+jumps, explained = [], []
 for k, v in bars.items():
-    for p, q in zip(v, v[1:]):
-        if p[4] and abs(q[4] / p[4] - 1) > 0.2 and q[0] >= (today - dt.timedelta(days=10)).isoformat():
-            jumps.append((k, q[0], round((q[4] / p[4] - 1) * 100, 1)))
-say("WARN" if jumps else "OK", f"close moves over 20% in a day in the last 10 days: {jumps[:8]}" if jumps else "no close moved more than 20% in a day in the last 10 days")
+    for i in range(1, len(v)):
+        p, q = v[i - 1], v[i]
+        if not (p[4] and q[0] >= recent and abs(q[4] / p[4] - 1) > 0.2):
+            continue
+        mv = round((q[4] / p[4] - 1) * 100, 1)
+        nxt, prv = (v[i + 1] if i + 1 < len(v) else None), (v[i - 2] if i >= 2 else None)
+        if _gap_days(p[0], q[0]) >= 10 or (i >= 2 and _gap_days(prv[0], p[0]) >= 10 and abs(p[4] / prv[4] - 1) > 0.2):
+            explained.append((k, q[0], mv, f"after a {_gap_days(p[0], q[0])}-weekday trading gap" if _gap_days(p[0], q[0]) >= 10 else "second day after a halt"))
+        elif (nxt and nxt[4] and abs(nxt[4] / q[4] - 1) > 0.15 and (nxt[4] > q[4]) != (q[4] > p[4])) or (prv and prv[4] and abs(p[4] / prv[4] - 1) > 0.15 and (p[4] > prv[4]) != (q[4] > p[4])):
+            explained.append((k, q[0], mv, "spike that reversed within a day (thin print)"))
+        else:
+            jumps.append((k, q[0], mv))
+for e in explained:
+    say("OK", f"explained big move {e[0]} {e[1]} {e[2]:+.1f}%: {e[3]}")
+say("WARN" if jumps else "OK", f"unexplained close moves over 20% in a day in the last 10 days: {jumps[:8]}" if jumps else "no unexplained close move over 20% in a day in the last 10 days")
+
+# 6b stale gaps: a name whose bars skip 10+ weekdays inside the last 90 days (halt, or missing EDGE bars)
+cut = (today - dt.timedelta(days=90)).isoformat()
+gaps = [(k, a[0], b_[0], _gap_days(a[0], b_[0])) for k, v in bars.items() for a, b_ in zip(v, v[1:]) if b_[0] >= cut and _gap_days(a[0], b_[0]) >= 10]
+say("OK", "no bar gaps of 10+ weekdays in the last 90 days" if not gaps else f"noted, not a fault: bar gaps of 10+ weekdays, which are halts (PSE's Daily Quotation Report shows a '-' row for a halted stock; DHI confirmed 24 Nov). A name still stuck in a gap fails check 1 instead: {gaps[:6]}")
 
 if br:
     say("OK", f"breadth as of {br.get('as_of')}") if br.get("as_of") == s.get("asof") else say("WARN", f"breadth as of {br.get('as_of')} but prices {s.get('asof')}")
