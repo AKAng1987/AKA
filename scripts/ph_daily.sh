@@ -20,4 +20,6 @@ $PY -u $S/ph_index_watch.py --upload --notify || echo "index watch failed"
 FULL=""
 [ "$DOW" = "6" ] && FULL="--full"
 $PY -u $S/ph_prices_build.py $FULL --live --upload --notify || echo "prices build failed"
+# Foreign flow (PSE Daily Quotation Report): fills the last 8 weekdays it does not hold yet; PSE publishes late and its host is slow, so the step is capped at 10 minutes and never blocks the check below.
+/usr/bin/perl -e 'alarm 600; exec @ARGV' $PY -u $S/ph_flow_build.py --days 8 --upload || echo "flow build failed or timed out (later slots retry)"
 $PY -u $S/ph_run_check.py --mode daily --since "$START" --notify || echo "run check found a problem (see above)"

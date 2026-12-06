@@ -122,6 +122,32 @@ def check(day: dict) -> list[str]:
     return out
 
 
+def _s3(*, write: dict | None = None):
+    """ph/flow.json through the API's own S3 client (cache.py), so the job needs no "flow" entry in the checkout's ph_data."""
+    import os
+    sys.path.insert(0, os.environ.get("PH_API_DIR", os.path.expanduser("~/cgi-vercel/api")))
+    import cache
+    key = cache.PREFIX + "ph/flow.json"
+    if write is None:
+        try:
+            return json.loads(cache._s3.get_object(Bucket=cache.BUCKET, Key=key)["Body"].read())
+        except Exception:  # noqa: BLE001 -- first run: nothing stored yet
+            return None
+    cache._s3.put_object(Bucket=cache.BUCKET, Key=key, Body=json.dumps(write, separators=(",", ":")).encode(), ContentType="application/json")
+    try:
+        cache.invalidate("ph")
+    except Exception as e:  # noqa: BLE001 -- the page cache expires on its own within the hour
+        print("could not drop the cached page:", e)
+
+
+def _s3_read() -> dict | None:
+    return _s3()
+
+
+def _s3_write(blob: dict) -> None:
+    _s3(write=blob)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--prev", help="existing flow.json to extend")
@@ -129,14 +155,11 @@ def main() -> int:
     ap.add_argument("--days", type=int, default=10, help="weekdays back from today to fill (default 10)")
     ap.add_argument("--upload", action="store_true")
     a = ap.parse_args()
-    import os
-    sys.path.insert(0, os.path.expanduser("~/cgi-vercel/api"))
     blob = {"days": {}}
     if a.prev:
         blob = json.load(open(a.prev))
     elif a.upload:
-        import ph_data
-        blob = ph_data.read_blob("flow") or blob
+        blob = _s3_read() or blob
     days = blob.setdefault("days", {})
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
     want, d = [], today
@@ -171,8 +194,7 @@ def main() -> int:
         json.dump(blob, open(a.out, "w"), separators=(",", ":"))
         print("wrote", a.out, f"({len(blob['days'])} days)")
     if a.upload and not bad:
-        import ph_data
-        ph_data.write_blob("flow", blob)
+        _s3_write(blob)
         print("stored ph/flow.json")
     return 1 if bad else 0
 
