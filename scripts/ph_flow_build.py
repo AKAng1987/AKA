@@ -107,6 +107,58 @@ def parse(text: str) -> dict | None:
             "stock_net_sum": round(sum(v[1] for v in stocks.values()))}
 
 
+WEEKLY = "https://documents.pse.com.ph/wp-content/uploads/sites/15/{y}/{m:02d}/page01_PSEWeeklyReport{y}_wk{w:02d}.pdf"
+
+
+def fetch_weekly(d: dt.date, tries: int = 3, timeout: int = 60) -> bytes | None:
+    """The PSE Weekly Report that covers the week of `d` (ISO week; filed under the month it was uploaded, so this month and the next are tried)."""
+    y, w, _ = d.isocalendar()
+    last = None
+    for off in (0, 31):
+        m = (d + dt.timedelta(days=off))
+        for i in range(tries):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(WEEKLY.format(y=m.year, m=m.month, w=w), headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout) as r:
+                    body = r.read()
+                if body[:4] == b"%PDF":
+                    return body
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    break
+                last = e
+            except Exception as e:  # noqa: BLE001
+                last = e
+            time.sleep(3 * (i + 1))
+    if last:
+        raise RuntimeError(f"PSE weekly report {y}-wk{w} unreachable: {last}")
+    return None
+
+
+def parse_weekly(text: str) -> dict[str, dict]:
+    """{date: day} for each row of the weekly report's index table: PSEi close and the Daily Foreign Transactions (thousand PHP, here in PHP).
+    Market-wide only: the weekly report has no per-stock figures."""
+    out: dict[str, dict] = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*(\d{2}-[A-Z][a-z]{2}-\d{2})\s+(.*)$", line)
+        if not m:
+            continue
+        tok = m.group(2).split()
+        if len(tok) < 11 or not all(NUM.match(t) for t in tok):
+            continue
+        try:
+            date = dt.datetime.strptime(m.group(1), "%d-%b-%y").date().isoformat()
+        except ValueError:
+            continue
+        v = [num(t) for t in tok]
+        buy, sell, net, total = (round(x * 1000) for x in v[-5:-1])
+        if abs((buy - sell) - net) > 5000 or v[-1] is None:
+            continue
+        out[date] = {"mkt": {"buy": buy, "sell": sell, "net": net, "total": total, "board_value": None},
+                     "psei": {"close": v[3], "pct": v[5], "chg": v[4]}, "n": 0, "stocks": {}, "src": "weekly"}
+    return out
+
+
 def check(day: dict) -> list[str]:
     """Problems that mean the parse should not be trusted."""
     out = []
@@ -171,7 +223,11 @@ def main() -> int:
     for d in sorted(want):
         if d.isoformat() in days:
             continue
-        pdf = fetch(d)
+        try:
+            pdf = fetch(d)
+        except RuntimeError as e:
+            print(f"{d}: {e}; skipped, a later run retries")
+            continue
         if pdf is None:
             print(f"{d}: no report (holiday or not published yet)")
             continue
@@ -187,9 +243,30 @@ def main() -> int:
             continue
         days[day["date"]] = {k: day[k] for k in ("mkt", "psei", "n", "stocks")}
         time.sleep(2)
+    # days with no daily report (not posted, or the address changed): market-wide numbers from the PSE Weekly Report
+    gaps = sorted({d for d in want if d.isoformat() not in days})
+    seen: set = set()
+    for d in gaps:
+        key = d.isocalendar()[:2]
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            wk = fetch_weekly(d)
+        except Exception as e:  # noqa: BLE001
+            print(f"weekly report for {key}: {e}")
+            continue
+        if wk is None:
+            print(f"weekly report for {key}: none posted")
+            continue
+        got = parse_weekly(to_text(wk))
+        for iso, day in got.items():
+            if iso not in days:
+                days[iso] = day
+                print(f"{iso}: weekly report, foreign net {day['mkt']['net']:,} PHP (market only), PSEi {day['psei']}")
     blob["days"] = {k: days[k] for k in sorted(days)[-KEEP:]}
     blob["built"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    blob["source"] = "PSE Daily Quotation Report, numbers only"
+    blob["source"] = "PSE Daily Quotation Report; PSE Weekly Report for days without one; numbers only"
     if a.out:
         json.dump(blob, open(a.out, "w"), separators=(",", ":"))
         print("wrote", a.out, f"({len(blob['days'])} days)")
