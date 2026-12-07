@@ -1,0 +1,14 @@
+#!/bin/bash
+# Philippines foreign flow only, run by launchd (com.arvin.ph-flow), zero tokens. Prices and filings are in ph_daily.sh.
+# Slots (Manila): weekdays 16:15 (PSE posts the day's report about 15:45-15:50) and 20:30 as a retry (PSE's CDN holds a "not found" for 4 hours); Monday to Saturday 08:30 as a last catch.
+# Each run fills the last 8 weekdays not held yet, so a missed or early slot is picked up by the next one.
+set -u
+cd /Users/christinatan/cgi-vercel || exit 1
+for i in $(seq 1 40); do /usr/bin/host -W 3 documents.pse.com.ph >/dev/null 2>&1 && break; sleep 15; done
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') ph_flow"
+if /usr/bin/perl -e 'alarm 900; exec @ARGV' /Users/christinatan/cgi-vercel/api/.venv/bin/python -u /Users/christinatan/market-dashboard/scripts/ph_flow_build.py --days 8 --upload; then
+  echo "ph_flow done"
+else
+  echo "ph_flow FAILED"
+  /usr/bin/osascript -e 'display notification "Foreign flow did not update. See ~/.cgi/ph_flow.log" with title "CGI Philippines"'
+fi

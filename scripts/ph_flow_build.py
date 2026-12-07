@@ -42,16 +42,29 @@ def num(tok: str) -> float | None:
     return -v if neg else v
 
 
-def pdf_url(d: dt.date) -> str:
-    return BASE + urllib.parse.quote(f"{d.strftime('%B')} {d.day}, {d.year}-EOD.pdf")
+def pdf_urls(d: dt.date) -> list[str]:
+    """PSE writes the day with two digits ("December 07, 2026"); the one-digit spelling is kept as a second try."""
+    names = [f"{d.strftime('%B')} {d.day:02d}, {d.year}-EOD.pdf"]
+    if d.day < 10:
+        names.append(f"{d.strftime('%B')} {d.day}, {d.year}-EOD.pdf")
+    # keep the comma as PSE's own links do: its CDN holds a "not found" for 4 hours per exact address
+    return [BASE + urllib.parse.quote(n, safe=",") for n in names]
 
 
 def fetch(d: dt.date, tries: int = 4, timeout: int = 60) -> bytes | None:
     """The PDF bytes, or None when PSE answers 404 (holiday / not published). Slow answers are retried; a host that stays down raises."""
+    for url in pdf_urls(d):
+        body = _fetch_url(url, d, tries, timeout)
+        if body is not None:
+            return body
+    return None
+
+
+def _fetch_url(url: str, d: dt.date, tries: int, timeout: int) -> bytes | None:
     last = None
     for i in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(pdf_url(d), headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout) as r:
                 body = r.read()
             if body[:4] != b"%PDF":
                 raise ValueError("not a PDF")
@@ -66,11 +79,21 @@ def fetch(d: dt.date, tries: int = 4, timeout: int = 60) -> bytes | None:
     raise RuntimeError(f"PSE report {d} unreachable: {last}")
 
 
+def pdftotext_bin() -> str:
+    """launchd jobs get a short PATH without Homebrew, so look in the usual places too."""
+    import os
+    import shutil
+    for p in (shutil.which("pdftotext"), "/opt/homebrew/bin/pdftotext", "/usr/local/bin/pdftotext"):
+        if p and os.path.exists(p):
+            return p
+    raise RuntimeError("pdftotext not found (brew install poppler)")
+
+
 def to_text(pdf: bytes) -> str:
     with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
         f.write(pdf)
         f.flush()
-        return subprocess.run(["pdftotext", "-layout", f.name, "-"], capture_output=True, text=True, check=True).stdout
+        return subprocess.run([pdftotext_bin(), "-layout", f.name, "-"], capture_output=True, text=True, check=True).stdout
 
 
 def parse(text: str) -> dict | None:
@@ -260,7 +283,8 @@ def main() -> int:
         d -= dt.timedelta(days=1)
     bad = 0
     for d in sorted(want):
-        if d.isoformat() in days:
+        # a day filled from the weekly report has no per-stock figures: ask for its daily report again
+        if d.isoformat() in days and days[d.isoformat()].get("src") != "weekly":
             continue
         try:
             pdf = fetch(d)
