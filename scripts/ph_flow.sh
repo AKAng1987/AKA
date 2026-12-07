@@ -12,3 +12,8 @@ else
   echo "ph_flow FAILED"
   /usr/bin/osascript -e 'display notification "Foreign flow did not update. See ~/.cgi/ph_flow.log" with title "CGI Philippines"'
 fi
+# Per-stock history: adds any day whose daily report it has not read yet.
+/usr/bin/perl -e 'alarm 900; exec @ARGV' /Users/christinatan/cgi-vercel/api/.venv/bin/python -u /Users/christinatan/market-dashboard/scripts/ph_flow_stocks.py --upload || {
+  echo "ph_flow_stocks FAILED"
+  /usr/bin/osascript -e 'display notification "Per-stock foreign flow did not update. See ~/.cgi/ph_flow.log" with title "CGI Philippines"'
+}

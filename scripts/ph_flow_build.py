@@ -103,6 +103,7 @@ def parse(text: str) -> dict | None:
         return None
     date = dt.datetime.strptime(m.group(1), "%B %d, %Y").date().isoformat()
     stocks: dict[str, list] = {}
+    closes: dict[str, float] = {}
     board = text.split("TOTAL MAIN BOARD")[0]
     for line in board.splitlines():
         tok = line.split()
@@ -115,9 +116,10 @@ def parse(text: str) -> dict | None:
         value, net = num(tok[-2]), num(tok[-1])
         if value:
             stocks[sym] = [round(value), round(net or 0)]
+            closes[sym] = num(tok[-4])
 
     def money(label: str) -> float | None:
-        mm = re.search(label + r"[^\n]*?PHP\s+(\(?[\d,]+(?:\.\d+)?\)?)", text)
+        mm = re.search(label + r"[^\n]*?PHP\s+(\(?[\d,]+(?:\.\d+)?\)?)", text, re.I)   # reports before late 2026 print "Php"
         return num(mm.group(1)) if mm else None
 
     mkt = {"buy": money(r"FOREIGN BUYING:"), "sell": money(r"FOREIGN SELLING:"), "net": money(r"NET FOREIGN BUYING/\(SELLING\):"),
@@ -128,7 +130,7 @@ def parse(text: str) -> dict | None:
     N = r"(\(?-?[\d,]+(?:\.\d+)?\)?)"
     ps = re.search(r"^PSEi\s+" + r"\s+".join([N] * 6), text, re.M)      # open high low close, % change, point change
     psei = {"close": num(ps.group(4)), "pct": num(ps.group(5)), "chg": num(ps.group(6))} if ps else None
-    return {"date": date, "mkt": mkt, "psei": psei, "n": len(stocks), "stocks": stocks,
+    return {"date": date, "mkt": mkt, "psei": psei, "n": len(stocks), "stocks": stocks, "closes": closes,
             "stock_net_sum": round(sum(v[1] for v in stocks.values()))}
 
 
