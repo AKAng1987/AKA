@@ -71,6 +71,8 @@ def classify(text: str, prior_attempts: int = 0) -> tuple[str, str]:
         return "fix", "capex_build"
     if low.startswith("ph "):
         return "fix", "ph_daily"
+    if low.startswith("history"):
+        return "fix", "history_build"         # themes / countries month-end history older than a few days: re-run the job
     if low.startswith("country calendar"):
         return "claude", "country_calendar"   # needs TradingView through the routine: the weekly calendar post is missing or unreadable
     if low.startswith("release calendar"):
@@ -149,6 +151,9 @@ def run_play(play: str) -> str:
     if play == "capex_build":
         rc, out = sh([API_PY, "-u", os.path.join(HERE, "capex_build.py"), "--upload"], 3000, cwd=os.path.join(HOME, "cgi-vercel"))
         return "re-ran the capex build" if rc == 0 else f"capex build exited {rc}"
+    if play == "history_build":
+        rc, _ = sh(["/bin/bash", os.path.join(HERE, "history_build.sh")], 1800)
+        return "re-ran the history build" if rc == 0 else f"history build exited {rc}"
     if play == "ph_daily":
         rc, _ = sh(["/bin/bash", os.path.join(HERE, "ph_daily.sh")], 3000)
         return "re-ran the PH daily job" if rc == 0 else f"PH job exited {rc}"

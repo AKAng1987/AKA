@@ -60,7 +60,7 @@ def extra_sections(f: dict, lines: list, amber: list) -> None:
     """Sections of /api/freshness that health used to skip (added 2026-11-25, handoff 18): a problem the gate counts must show here.
     On 2026-11-24 a BITO split alert in price_jumps made safe_to_act_on false while health said GREEN."""
     labels = (("price_jumps", "price jump"), ("peer_lag", "peer lag"), ("erp", "erp"), ("earnings_calendar", "earnings calendar"),
-              ("filings", "filings"), ("automated", "fred"), ("manual", "manual"), ("loads", "data load"))
+              ("filings", "filings"), ("history", "history"), ("automated", "fred"), ("manual", "manual"), ("loads", "data load"))
     for key, label in labels:
         sec = f.get(key)
         if not isinstance(sec, dict):
