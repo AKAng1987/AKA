@@ -459,10 +459,14 @@ def s3():
 
 
 def s3_get(name: str):
+    """None only when the file does not exist yet. Any other failure raises: reading a timeout as "empty" let one run
+    overwrite the 90-day Form 4 window with a single day (2026-12-02)."""
     try:
         return json.loads(s3().get_object(Bucket=BUCKET, Key=PREFIX + name)["Body"].read())
-    except Exception:  # noqa: BLE001
-        return None
+    except Exception as exc:  # noqa: BLE001
+        if getattr(exc, "response", {}).get("Error", {}).get("Code") == "NoSuchKey":
+            return None
+        raise
 
 
 def s3_put(name: str, obj: dict) -> None:
@@ -472,6 +476,26 @@ def s3_put(name: str, obj: dict) -> None:
 def daily_index_url(d: dt.date) -> str:
     q = (d.month - 1) // 3 + 1
     return f"https://www.sec.gov/Archives/edgar/daily-index/{d.year}/QTR{q}/form.{d:%Y%m%d}.idx"
+
+
+def full_index_url(d: dt.date) -> str:
+    q = (d.month - 1) // 3 + 1
+    return f"https://www.sec.gov/Archives/edgar/full-index/{d.year}/QTR{q}/form.idx"
+
+
+def day_rows(sec: Sec, d: dt.date, quarters: dict) -> list[dict] | None:
+    """One day's index rows. SEC stopped posting daily files after 2026-12-04 while the quarterly full index kept going, so a
+    missing daily file falls back to it (read once per quarter). None means neither has the day (holiday, not posted yet)."""
+    txt = sec.get(daily_index_url(d))
+    if txt is not None:
+        return parse_daily_index(txt)
+    url = full_index_url(d)
+    if url not in quarters:
+        by_day: dict[str, list] = {}
+        for r in parse_daily_index(sec.get(url) or ""):
+            by_day.setdefault(r["date"], []).append(r)
+        quarters[url] = by_day
+    return quarters[url].get(d.isoformat())
 
 
 def acc_and_dir(path: str) -> tuple[str, str]:
@@ -500,13 +524,13 @@ def run_daily(sec: Sec, uni: dict, days: int, dry: bool) -> int:
     act = (s3_get("activists.json") or {}).get("rows", [])
     seen4 = {r["accession"] + "|" + str(r["date"]) + "|" + str(r["code"]) + "|" + str(r["shares"]) for r in form4}
     seen_a = {r["accession"] for r in act}
-    d, n_idx = start, 0
+    d, n_idx, read_through, quarters = start, 0, None, {}
     while d <= today:
         if d.weekday() < 5:
-            txt = sec.get(daily_index_url(d))
-            if txt is not None:
-                n_idx += 1
-                for r in parse_daily_index(txt):
+            rows = day_rows(sec, d, quarters)
+            if rows is not None:
+                n_idx, read_through = n_idx + 1, d
+                for r in rows:
                     sym = ciks.get(r["cik"])
                     if not sym:
                         continue
@@ -538,7 +562,7 @@ def run_daily(sec: Sec, uni: dict, days: int, dry: bool) -> int:
         return 1
     s3_put("form4.json", {"asof": today.isoformat(), "window_days": WINDOW_DAYS, "rows": form4, "summary": summ})
     s3_put("activists.json", {"asof": today.isoformat(), "rows": act})
-    meta["daily_through"] = today.isoformat()
+    meta["daily_through"] = max(read_through.isoformat(), last or "")   # the last day read, not the run date: late days are picked up
     meta["updated"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     s3_put("meta.json", meta)
     print("uploaded form4.json, activists.json, meta.json")

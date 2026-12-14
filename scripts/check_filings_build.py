@@ -139,5 +139,57 @@ D13 ="<edgarSubmission><formData><coverPageHeader><reportingPersonName>BIG HOLDE
 check("13D: stake and filer when present", F.parse_13d(D13, "SCHEDULE 13D"), {"stake_pct": 7.4, "filer": "BIG HOLDER LP"})
 check("13D: unknown layout stays None", F.parse_13d("<x/>", "SC 13D"), {"stake_pct": None, "filer": None})
 check("index url", F.daily_index_url(dt.date(2026, 11, 18)), "https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261118.idx")
+
+
+class FakeSec:
+    """No daily files; the quarterly index has one day."""
+
+    def __init__(self, day):
+        self.day, self.urls = day, []
+
+    def get(self, url):
+        self.urls.append(url)
+        if "full-index" in url:
+            return IDX.replace("20261118", self.day.isoformat())
+        if "daily-index" in url:
+            return None
+        return "<XML>\n<?xml version=\"1.0\"?>" + FORM4 + "\n</XML>"
+
+
+day = dt.date.today() - dt.timedelta(days=4)
+while day.weekday() >= 5:
+    day -= dt.timedelta(days=1)
+store, sec = {}, FakeSec(day)
+F.s3_get, F.s3_put = lambda n: None, lambda n, o: store.__setitem__(n, o)
+rc = F.run_daily(sec, {"ACME": {"cik": 1234, "name": "Acme"}}, 10, False)
+check("no daily file: the day is read from the quarterly index", (rc, len(store["form4.json"]["rows"]) > 0), (0, True))
+check("daily_through is the last day read, not the run date", store["meta.json"]["daily_through"], day.isoformat())
+check("quarterly index fetched once per quarter", len([u for u in sec.urls if "full-index" in u]) <= 2, True)
+
+
+class Gone(Exception):
+    response = {"Error": {"Code": "NoSuchKey"}}
+
+
+class FakeS3:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def get_object(self, **kw):
+        raise self.exc
+
+
+import importlib  # noqa: E402
+
+importlib.reload(F)
+F.s3 = lambda: FakeS3(Gone())
+check("s3_get: a missing file is None", F.s3_get("x.json"), None)
+F.s3 = lambda: FakeS3(TimeoutError("read timed out"))
+try:
+    F.s3_get("x.json")
+    got = "swallowed"
+except TimeoutError:
+    got = "raised"
+check("s3_get: a failed read raises, never reads as empty", got, "raised")
 print("PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)
