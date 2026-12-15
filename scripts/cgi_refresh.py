@@ -191,6 +191,43 @@ def _calendar() -> dict:
         return {"at": None, "rows": []}
 
 
+# The ISM Services headline PMI has no TradingView ticker, only calendar rows, so it is read from the calendar this routine
+# already fetches and posted like any other series. The day window covers the release plus a week's margin.
+ISM_SVC_WINDOW = (31, 45)
+
+
+def ism_services_rows(cal_rows: list) -> list[list]:
+    """[[YYYY-MM-01, value]] for each printed US "ISM Services PMI" calendar row ([country, date, title, ..., period@5, ..., actual@10])."""
+    out = {}
+    for row in cal_rows:
+        try:
+            if row[0] != "US" or row[2] != "ISM Services PMI" or row[10] is None:
+                continue
+            stamp = dt.datetime.strptime(str(row[5]).replace(".", ""), "%b %Y").date()
+            value = float(row[10])
+        except (IndexError, KeyError, TypeError, ValueError):
+            continue
+        if 0 < value < 100:
+            out[stamp.isoformat()] = value
+    return [[d, out[d]] for d in sorted(out)]
+
+
+def ism_services_due(last: str | None, today: dt.date) -> bool:
+    """True while the next headline print is normally out and we do not hold it yet."""
+    if not last:
+        return False
+    d = dt.date.fromisoformat(last)
+    nxt = (d.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
+    return ISM_SVC_WINDOW[0] <= (today - nxt).days <= ISM_SVC_WINDOW[1]
+
+
+def _ism_services_last() -> str | None:
+    try:
+        return next((r["last_date"] for r in _get("/api/series")["external"] if r["symbol"] == "ISM_SVC_PMI"), None)
+    except Exception:  # noqa: BLE001 -- unknown means the weekly calendar fetch picks it up
+        return None
+
+
 def calendar_due(cal: dict, today: dt.date) -> bool:
     # A US CPI or GDP-advance print is within 4 days and its consensus is not stored yet: TradingView posts it only a few days
     # ahead, so fetch again (the figure is pre-registered before the release, never after).
@@ -229,7 +266,7 @@ def calendar_say(sym: str, ours: str | None, cal_rows: list[dict], today: dt.dat
 
 def calendar_plan() -> int:
     cal, today = _calendar(), dt.date.today()
-    print(json.dumps({"calendar_stored_at": cal.get("at"), "rows_stored": len(cal.get("rows", [])), "fetch_now": calendar_due(cal, today),
+    print(json.dumps({"calendar_stored_at": cal.get("at"), "rows_stored": len(cal.get("rows", [])), "fetch_now": calendar_due(cal, today) or ism_services_due(_ism_services_last(), today),
                       "fetch_with": "mcp-tv-get-economic-calendar", "countries": CAL_COUNTRIES,
                       "date_from": (today - dt.timedelta(days=7)).isoformat(), "date_to": (today + dt.timedelta(days=31)).isoformat(), "min_importance": 0,
                       "also_for_philippines": {"countries": "PH", "min_importance": -1, "same_dates": True,
@@ -456,6 +493,9 @@ def apply_() -> int:
     cal_note = ""
     if isinstance(cal_rows, list) and cal_rows:
         cal_rows = [localize_calendar_row(r) if isinstance(r, list) else r for r in cal_rows]
+        ism = ism_services_rows(cal_rows)
+        if ism:
+            fetched["ISM_SVC_PMI"] = ism   # posted below with the other series; the API skips dates it already holds
         try:
             res = _post("/api/country_calendar", {"rows": cal_rows})
             rep = res.get("report", {})
