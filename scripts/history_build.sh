@@ -15,3 +15,12 @@ else
   /usr/bin/osascript -e 'display notification "Themes and countries history did not update (see ~/.cgi/history_build.log)" with title "CGI history"' >/dev/null 2>&1
   exit 1
 fi
+# Sector correlation (Backtest tab). ~/cgi-vercel is often on another branch, so use whichever checkout holds the script.
+for d in /Users/christinatan/cgi-vercel /Users/christinatan/cgi-vercel-sector-corr; do [ -f "$d/scripts/sector_corr_build.py" ] && SC="$d" && break; done
+if [ -n "${SC:-}" ] && cd "$SC" && $PY -u scripts/sector_corr_build.py --upload | tail -2 && [ "${PIPESTATUS[0]}" -eq 0 ]; then
+  echo "sector_corr: OK"
+else
+  echo "sector_corr: FAILED"
+  /usr/bin/osascript -e 'display notification "Sector correlation did not update (see ~/.cgi/history_build.log)" with title "CGI history"' >/dev/null 2>&1
+  exit 1
+fi
