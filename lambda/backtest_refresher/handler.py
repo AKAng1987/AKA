@@ -295,6 +295,48 @@ def _fetch_price_history(symbol: str) -> list[dict]:
     return rows
 
 
+# The bank lending survey (SLOOS) behind the Compass credit axis. Up to 2021 model-history stamps a credit flip on the first
+# day of the survey's quarter, about five weeks before anyone could read it. These are the release dates printed on the
+# Federal Reserve's own pages (federalreserve.gov/data/sloos.htm, read 2026-12-17). From 2023 the rows carry real dates.
+SLOOS_RELEASED = {
+    "2004-10-01": "2004-11-15", "2005-07-01": "2005-08-22", "2006-01-01": "2006-02-08", "2006-07-01": "2006-08-14",
+    "2007-01-01": "2007-02-05", "2007-07-01": "2007-08-13", "2011-10-01": "2011-11-07", "2012-04-01": "2012-04-30",
+    "2012-10-01": "2012-10-31", "2013-04-01": "2013-05-06", "2013-07-01": "2013-08-05", "2014-01-01": "2014-02-03",
+    "2014-04-01": "2014-05-05", "2015-07-01": "2015-08-03", "2015-10-01": "2015-11-02", "2016-07-01": "2016-08-01",
+    "2019-01-01": "2019-02-04", "2019-04-01": "2019-05-06", "2019-07-01": "2019-08-05", "2020-01-01": "2020-02-03",
+    "2020-04-01": "2020-05-04", "2020-10-01": "2020-11-09", "2021-10-01": "2021-11-08",
+}
+_AXES = {1: (True, False), 2: (True, True), 3: (False, True), 4: (False, False)}   # Compass quadrant -> (liquidity up, credit up)
+_QUADRANT = {v: k for k, v in _AXES.items()}
+
+
+def credit_when_public(compass_rows: list[dict]) -> list[dict]:
+    """The Compass rows with each early-stamped credit flip moved to the day its survey came out.
+
+    Only the credit half moves; a liquidity change keeps its own date. A row that no longer changes anything is dropped, or it
+    would cut one episode in two. model-history itself is not touched."""
+    rows = sorted(compass_rows, key=lambda r: r["metrics_date"])
+    by_date: dict[str, dict[str, bool]] = {}
+    moved, prev = set(), None
+    for r in rows:
+        d, (liq, cred) = r["metrics_date"], _AXES[r["quadrant"]]
+        by_date.setdefault(d, {})["liq"] = liq
+        if prev is not None and cred != prev and d in SLOOS_RELEASED:
+            moved.add(d)
+            by_date.setdefault(SLOOS_RELEASED[d], {})["cred"] = cred
+        elif prev is None or cred != prev:
+            by_date[d]["cred"] = cred
+        prev = cred
+    out, state = [], {}
+    for d in sorted(by_date):
+        state.update(by_date[d])
+        q = _QUADRANT[(state["liq"], state["cred"])]
+        if d in moved and out and out[-1]["quadrant"] == q:
+            continue
+        out.append({"metrics_date": d, "quadrant": q})
+    return out
+
+
 def build_regime_periods(grid_rows: list[dict], compass_rows: list[dict]) -> list[dict]:
     today = datetime.now(timezone.utc).date().isoformat()
 
@@ -509,7 +551,7 @@ def lambda_handler(event, context):
                  dry_run, len(universe), universe_source)
 
     grid_rows = _fetch_model_history("grid_US")
-    compass_rows = _fetch_model_history("compass_US")
+    compass_rows = credit_when_public(_fetch_model_history("compass_US"))
     periods = build_regime_periods(grid_rows, compass_rows)
 
     ticker_data, refreshed, failed = _refresh_all(periods, universe, group_map)
@@ -522,6 +564,8 @@ def lambda_handler(event, context):
         # itself rather than only in a CloudWatch log nobody reads.
         "universe_source": universe_source,
         "universe_count": len(universe),
+        # The Compass dates these episodes were cut on, so the read side names "entered from" on the same dates.
+        "compass_rows": [[r["metrics_date"], r["quadrant"]] for r in compass_rows],
         "tickers": ticker_data,
     }
 
