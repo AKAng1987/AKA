@@ -340,6 +340,22 @@ def clean_bsp_post(rows) -> list[dict]:
     return out
 
 
+def meeting_due(sym: str, ours: str | None, today: dt.date, meetings: list[str] = BSP_MEETINGS) -> str | None:
+    """Why the PH policy rate must be checked now: a BSP meeting 0-10 days old whose month we do not hold yet (else None).
+    Independent of the TradingView calendar: PH sat at 5.50% after the 17 Dec 2026 hike because the posted calendar had no row
+    for the meeting and the weekly safety check was not due until 22 Dec (found 2026-12-18)."""
+    if sym != "PH_POLICY_RATE":
+        return None
+    for d in sorted(meetings, reverse=True):
+        try:
+            md = dt.date.fromisoformat(d)
+        except ValueError:
+            continue
+        if 0 <= (today - md).days <= BSP_NOTE_WINDOW_DAYS and (ours is None or ours < md.replace(day=1).isoformat()):
+            return f"BSP meeting {d} has passed and we hold {ours}"
+    return None
+
+
 def plan() -> int:
     """What to fetch. Everything else the model would have had to work out."""
     f = _get("/api/freshness")
@@ -352,6 +368,13 @@ def plan() -> int:
         said = calendar_say(sym, r.get("ours_date"), cal.get("rows", []), today)
         weekly_ok = sym.endswith("_POLICY_RATE") and checked.get(sym, {}).get("at") and \
             (today - dt.date.fromisoformat(checked[sym]["at"])).days < 7
+        mdue = meeting_due(sym, r.get("ours_date"), today)
+        if mdue and not (said and said[0] == "due"):
+            if checked.get(sym, {}).get("at") == today.isoformat():
+                skipped += 1            # already asked today and the source did not have it yet
+                continue
+            out.append({"symbol": sym, "fetch": r["source_symbol"], "we_hold": r["ours_date"], "cadence": r["cadence"], "why": mdue})
+            continue
         if said and said[0] == "due":
             if checked.get(sym, {}).get("at") == today.isoformat():
                 skipped += 1            # already asked today and the source did not have it yet
