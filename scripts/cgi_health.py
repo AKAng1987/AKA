@@ -102,6 +102,28 @@ def fallback_check(lines: list, amber: list, events_file: str | None = None) -> 
         amber.append(f"event log write failed {n} times in 48h; see out/events_fallback.log")
 
 
+def cb_calendar_watch(lines: list, amber: list, run_now: bool) -> None:
+    """Central-bank decision dates vs the banks' own pages (Fed, ECB, BoE, BoJ). The page check runs once a week
+    (Mondays, or when the last result is over 7 days old) from the daily job's checkout; other runs read the saved
+    result. Any change is amber until release_calendar.py is updated. Added 2026-12-21."""
+    import datetime as _dt
+    import subprocess
+    from pathlib import Path
+    saved = Path.home() / ".cgi" / "cb_calendar_watch.json"
+    script = Path.home() / "cgi-vercel-sector-corr" / "scripts" / "cb_calendar_watch.py"
+    try:
+        age = (_dt.datetime.now().timestamp() - saved.stat().st_mtime) / 86400 if saved.exists() else 99
+        if run_now and script.exists() and (_dt.date.today().weekday() == 0 and age > 0.5 or age > 7):
+            subprocess.run([sys.executable, str(script), "--notify"], capture_output=True, timeout=300, check=False)
+        r = json.loads(saved.read_text())
+        ch, err = r.get("changes", []), r.get("errors", [])
+        lines.append(f"cb dates  Fed/ECB/BoE/BoJ pages checked {str(r.get('checked_at'))[:10]}: "
+                     + (f"{len(ch)} change(s)" if ch else "all match") + (f", {len(err)} not read" if err else ""))
+        amber += [f"central bank dates: {c}" for c in ch] + [f"central bank page not read: {e}" for e in err]
+    except Exception as exc:  # noqa: BLE001 -- never break the health check
+        lines.append(f"cb dates  check not run ({type(exc).__name__})")
+
+
 def main() -> int:
     as_json = "--json" in sys.argv   # machine-readable verdict for cgi_repair.py; no events are logged in this mode
     red, amber, lines = [], [], []
@@ -236,6 +258,7 @@ def main() -> int:
         amber.append(f"freshness reports {f['n_problems']} problems that health does not explain: {', '.join(nz) or 'unknown section'}")
 
     fallback_check(lines, amber)
+    cb_calendar_watch(lines, amber, run_now=not as_json)
 
     verdict = "RED" if red else "AMBER" if amber else "GREEN"
     if as_json:
