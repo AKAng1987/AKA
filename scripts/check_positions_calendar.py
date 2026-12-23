@@ -232,5 +232,12 @@ check("stress lines are shown under the risk block", "STRESS PH  at stops 1.00%"
 ts0, _ = P.build(today, [], {}, {"synced_at": "2026-11-06T00:50:13Z"}, fresh | {"as_of": "x", "n_problems": 0}, ph, [], now, events=[])
 check("no stress lines when none are given", "STRESS" in ts0, False)
 
+# side = short: risk is (stop - fill) x shares; a planned long with its cut above the entry is a typo, shown as unknown not 0R
+sh = lp("S", "PH", 100, 105, 5000, side="short")
+rs_ = P.plan_risk(live_of(sh)[0])
+check("short plan: risk is stop minus entry", (rs_["unknown"], round(rs_["r"], 2)), (False, 1.0))
+bad = P.plan_risk(live_of(lp("B", "PH", 100, 105, 5000))[0])
+check("long plan with cut above the entry: unknown, wrong side", (bad["unknown"], bad.get("wrong_side")), (True, True))
+
 print("FAILS:", fails)
 sys.exit(1 if fails else 0)

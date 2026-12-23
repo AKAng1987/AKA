@@ -172,7 +172,12 @@ def plan_risk(p: dict) -> dict:
     ref = _num(p.get("_fill")) if p.get("_state") == "open" else _num(p.get("entry"))
     if stop is None or shares is None or shares <= 0 or ref is None:
         return {"symbol": p.get("symbol", "?"), "state": p.get("_state"), "unknown": True, "r": None, "locked": False}
-    risk = (ref - stop) * shares
+    short = p.get("side") == "short"      # a plan saved with Side = Short has its cut above the entry
+    risk = ((stop - ref) if short else (ref - stop)) * shares
+    if p.get("_state") != "open" and risk <= 0:
+        # A planned trade can never start with its cut on the wrong side of the entry: that is a typo, not a locked-in stop.
+        return {"symbol": p.get("symbol", "?"), "state": p.get("_state"), "unknown": True, "r": None, "locked": False,
+                "wrong_side": True}
     return {"symbol": p.get("symbol", "?"), "state": p.get("_state"), "unknown": False,
             "r": max(0.0, risk) / ONE_R.get(book, ONE_R["US"]), "locked": risk <= 0}
 
