@@ -17,3 +17,6 @@ fi
   echo "ph_flow_stocks FAILED"
   /usr/bin/osascript -e 'display notification "Per-stock foreign flow did not update. See ~/.cgi/ph_flow.log" with title "CGI Philippines"'
 }
+# Rebalance-close market log (handoff 23): every announced name of each PH index-review session, from the reports above. Local file only.
+# Reads ph_index from the main-branch checkout (fast-forwarded after each push). A failure here never touches the flow data.
+PH_API_DIR=/Users/christinatan/cgi-vercel-sector-corr/api /usr/bin/perl -e 'alarm 300; exec @ARGV' /Users/christinatan/cgi-vercel/api/.venv/bin/python -u /Users/christinatan/market-dashboard/scripts/ph_rebalance_log.py || echo "ph_rebalance_log FAILED"
