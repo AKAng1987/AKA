@@ -24,6 +24,11 @@ FRESH_MINUTES = 240                  # without --since: a snapshot younger than 
 # PSE weekday holidays, to skip when working out the last trading day. Add a date when the PSE announces one; a gap that the stored bars
 # already show (a weekday with no bars between two days that have them, such as 2 Nov 2026) is skipped without being listed.
 PSE_HOLIDAYS: set[str] = {"2026-11-02", "2026-11-30", "2026-12-24", "2026-12-25", "2026-12-30", "2026-12-31"}
+try:   # one list, kept in ph_index.py (handoff 23); this file's own set stays as the fallback when that copy is older or unreadable
+    import ph_index as _ph_index  # noqa: E402
+    PSE_HOLIDAYS = PSE_HOLIDAYS | set(getattr(_ph_index, "PSE_HOLIDAYS", set()))
+except Exception:  # noqa: BLE001
+    pass
 OUT = os.path.expanduser("~/.cgi/ph_last_run.json")
 
 

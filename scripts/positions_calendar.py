@@ -246,6 +246,59 @@ def rel_day(today: dt.date, d: dt.date) -> str:
     return "today" if n == 0 else "yesterday" if n == -1 else f"{n:+d}d" if n < 0 else f"+{n}d"
 
 
+REB_BEFORE, REB_AFTER = 10, 5   # REBALANCE block: from 10 sessions before a PH index-review session to 5 after (handoff 23)
+
+
+def _session_of(row: dict) -> tuple[dt.date | None, str]:
+    """The PSE session for a calendar row: CGI's own field when /api/ph carries it, otherwise the weekday before the effective date,
+    marked as not checked against holidays."""
+    if row.get("session"):
+        st = row.get("session_status") or ""
+        if st and st != "holidays not confirmed" and row.get("holidays_confirmed") is False:
+            st += ", holidays not confirmed"
+        return dt.date.fromisoformat(row["session"]), st
+    if not row.get("effective"):
+        return None, ""
+    d = dt.date.fromisoformat(row["effective"]) - dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d, "holidays not checked (session not in /api/ph yet)"
+
+
+def rebalance_lines(today: dt.date, ph: dict | None) -> list[str]:
+    """PH index-review sessions within REB_BEFORE sessions ahead or REB_AFTER behind: provider, session, sessions to go, status and the
+    announced adds and deletes (a list, not a pick). Shown whether or not there are live plans. Pure: reads only the /api/ph payload."""
+    ix = (ph or {}).get("index") or {}
+    out = []
+    for r in ix.get("calendar") or []:
+        if r.get("provider") == "WISDOMTREE":
+            continue
+        sess, st = _session_of(r)
+        if not sess:
+            continue
+        n = trading_days_away(today, sess)
+        if not (-REB_AFTER <= n <= REB_BEFORE):
+            continue
+        when = "today" if n == 0 else f"in {n} session(s)" if n > 0 else f"{-n} session(s) ago"
+        out.append(f"  {'!' if 0 <= n <= SOON_TRADING_DAYS else ' '} {r['provider']:<5} {r.get('event', '')}: PSE session {sess.strftime('%a')} "
+                   f"{sess.isoformat()}, {when}" + (f"  ({st})" if st and st != "confirmed" else ""))
+        ann = r.get("announce")
+        got = [e for e in ix.get("events") or [] if e.get("provider") == r["provider"] and e.get("kind") in ("add", "delete") and (
+            (r.get("effective") and e.get("effective") == r.get("effective")) or
+            (ann and e.get("date") and abs((dt.date.fromisoformat(e["date"][:10]) - dt.date.fromisoformat(ann)).days) <= 3))]
+        if got:
+            adds = sorted({s for e in got if e["kind"] == "add" for s in e.get("symbols") or []})
+            dels = sorted({s for e in got if e["kind"] == "delete" for s in e.get("symbols") or []})
+            out.append(f"        announced: adds {' '.join(adds) or 'none'} | deletes {' '.join(dels) or 'none'}")
+        elif ann and dt.date.fromisoformat(ann) <= today:
+            out.append(f"        names not posted yet (announcement was due {ann})")
+        else:
+            out.append(f"        announcement {ann or 'date not published'}")
+    if not out:
+        return []
+    return ["REBALANCE  PH index-review closes (announced names are a list, not a pick)"] + out
+
+
 def stale_items(meta: dict, fresh: dict | None, ph: dict | None, errors: list[str], now: dt.datetime, today: dt.date) -> list[tuple]:
     """Header problems as (source, kind, level, text): a stale mirror, bad CGI data, an unreadable source."""
     out = []
@@ -320,6 +373,10 @@ def build(today: dt.date, plans: list[dict], results: dict, meta: dict, fresh: d
     if stress:
         L.extend(stress)
     L.append("")
+    reb = rebalance_lines(today, ph)
+    if reb:
+        L.extend(reb)
+        L.append("")
 
     n_soon = 0
     for book in ("PH", "US"):

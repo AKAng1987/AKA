@@ -239,5 +239,26 @@ check("short plan: risk is stop minus entry", (rs_["unknown"], round(rs_["r"], 2
 bad = P.plan_risk(live_of(lp("B", "PH", 100, 105, 5000))[0])
 check("long plan with cut above the entry: unknown, wrong side", (bad["unknown"], bad.get("wrong_side")), (True, True))
 
+# REBALANCE block (handoff 23)
+rt = D(2027, 2, 19)  # a Friday, 5 sessions before Fri 26 Feb
+ixph = {"index": {"calendar": [
+    {"provider": "MSCI", "event": "February 2027 Index Review", "announce": "2027-02-09", "effective": "2027-03-01", "status": "scheduled",
+     "session": "2027-02-26", "session_status": "holidays not confirmed", "holidays_confirmed": False},
+    {"provider": "WISDOMTREE", "event": "x", "announce": "2027-02-20", "effective": "2027-02-22", "status": "scheduled"}], "events": []}}
+rb = P.rebalance_lines(rt, ixph)
+check("rebalance: 5 sessions before, no names stored -> countdown and 'names not posted yet'",
+      (len(rb), "in 5 session(s)" in rb[1], "holidays not confirmed" in rb[1], "names not posted yet" in rb[2]), (3, True, True, True))
+check("rebalance: 20 sessions before -> no block", P.rebalance_lines(D(2027, 1, 29), ixph), [])
+check("rebalance: 6 sessions after -> no block; 5 after -> shown", (P.rebalance_lines(D(2027, 3, 8), ixph), len(P.rebalance_lines(D(2027, 3, 5), ixph))), ([], 3))
+ixph["index"]["events"] = [{"provider": "MSCI", "date": "2027-02-10", "kind": "add", "symbols": ["AAA"], "effective": "2027-03-01"},
+                           {"provider": "MSCI", "date": "2027-02-10", "kind": "delete", "symbols": ["BBB", "CCC"], "effective": "2027-03-01"}]
+check("rebalance: stored names shown as a list", P.rebalance_lines(rt, ixph)[2].strip(), "announced: adds AAA | deletes BBB CCC")
+check("rebalance: no session field yet -> weekday before effective, said so", P._session_of({"effective": "2027-03-01"}),
+      (D(2027, 2, 26), "holidays not checked (session not in /api/ph yet)"))
+tr, _ = P.build(rt, [], {}, {"synced_at": "2027-02-19T00:50:13Z"}, fresh | {"as_of": "x", "n_problems": 0}, ixph, [], now, events=[])
+check("rebalance: block shows with no live plans", ("REBALANCE" in tr, "PH: no live plans" in tr), (True, True))
+t0, _ = P.build(rt, [], {}, {"synced_at": "2027-02-19T00:50:13Z"}, fresh | {"as_of": "x", "n_problems": 0}, {"index": {"calendar": []}}, [], now, events=[])
+check("rebalance: nothing else changes when no session is near", tr.replace("\n".join(P.rebalance_lines(rt, ixph)) + "\n\n", ""), t0)
+
 print("FAILS:", fails)
 sys.exit(1 if fails else 0)
