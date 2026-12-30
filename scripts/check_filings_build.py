@@ -191,5 +191,18 @@ try:
 except TimeoutError:
     got = "raised"
 check("s3_get: a failed read raises, never reads as empty", got, "raised")
+class ResetWithNoneResponse(Exception):
+    response = None  # botocore's ResponseStreamingError carries no response; the old handler crashed on it
+
+
+F.s3 = lambda: FakeS3(ResetWithNoneResponse("connection reset"))
+try:
+    F.s3_get("x.json")
+    got = "swallowed"
+except ResetWithNoneResponse:
+    got = "raised original"
+except AttributeError:
+    got = "AttributeError"
+check("s3_get: an error with response=None re-raises the real error", got, "raised original")
 print("PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

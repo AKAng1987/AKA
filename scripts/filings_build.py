@@ -464,7 +464,7 @@ def s3_get(name: str):
     try:
         return json.loads(s3().get_object(Bucket=BUCKET, Key=PREFIX + name)["Body"].read())
     except Exception as exc:  # noqa: BLE001
-        if getattr(exc, "response", {}).get("Error", {}).get("Code") == "NoSuchKey":
+        if ((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code") == "NoSuchKey":
             return None
         raise
 
