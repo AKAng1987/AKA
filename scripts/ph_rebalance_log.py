@@ -23,6 +23,7 @@ import sys
 sys.path.insert(0, os.environ.get("PH_API_DIR", os.path.expanduser("~/cgi-vercel/api")))
 OUT = os.path.expanduser("~/.cgi/ph_rebalance_log.json")
 STOCKS = os.path.expanduser("~/.cgi/ph_flow_stocks.json")
+FORCED = os.path.expanduser("~/.cgi/ph_forced_flow.json")
 HORIZONS = (1, 3, 5, 10)
 TOP_SELLERS = 5
 ANNOUNCE_WINDOW_DAYS = 35   # an announcement belongs to the first session of its provider within this many days after it
@@ -105,6 +106,16 @@ def build_rows(today: dt.date, sessions: list[dict], events: list[dict], days: l
 
 # ── I/O ──────────────────────────────────────────────────────────────────────────────────────
 
+def add_forced(rows: dict, forced: list[dict]) -> dict:
+    """Exploratory (PREREG amendment 1): the counted index-fund flow beside each announced MSCI name. Absent when it was not built."""
+    by = {(f["session"], f["symbol"]): f for f in forced}
+    for r in rows.values():
+        f = by.get((r.get("session"), r.get("symbol")))
+        if f and r["provider"] == "MSCI" and r["kind"] in ("add", "delete"):
+            r["forced_value"], r["forced_days"], r["forced_basis"] = f["value"], f["days"], f["basis"]
+    return rows
+
+
 def load_inputs():
     import ph_data
     import ph_index
@@ -136,6 +147,10 @@ def main(argv=None) -> int:
         return 0
     sessions = ph_index.rebalance_sessions(today)
     new = build_rows(today, sessions, events, days, closes, opens, psei, fdays)
+    if os.path.exists(FORCED):
+        add_forced(new, json.load(open(FORCED)).get("rows") or [])
+    else:
+        print("ph_rebalance_log: no forced-flow file, those columns left out")
     old = json.load(open(a.out)).get("rows", {}) if os.path.exists(a.out) else {}
     merged = {**old, **new}
     os.makedirs(os.path.dirname(a.out), exist_ok=True)

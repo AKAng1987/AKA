@@ -290,6 +290,12 @@ def rebalance_lines(today: dt.date, ph: dict | None) -> list[str]:
             adds = sorted({s for e in got if e["kind"] == "add" for s in e.get("symbols") or []})
             dels = sorted({s for e in got if e["kind"] == "delete" for s in e.get("symbols") or []})
             out.append(f"        announced: adds {' '.join(adds) or 'none'} | deletes {' '.join(dels) or 'none'}")
+            forced = [x for x in (ix.get("forced") or {}).get("rows") or [] if x.get("session") == sess.isoformat() and x.get("days") is not None]
+            if forced and r["provider"] == "MSCI":
+                out.append("        counted index funds must trade, in days of normal volume: " + ", ".join(
+                    f"{x['symbol']} {'sell' if x['shares'] < 0 else 'buy'} {x['days']:.1f}{'' if x['basis'] == 'counted' else ' (est.)'}" for x in forced))
+            elif r["provider"] == "MSCI":
+                out.append("        forced index flow: not available")
         elif ann and dt.date.fromisoformat(ann) <= today:
             out.append(f"        names not posted yet (announcement was due {ann})")
         else:
